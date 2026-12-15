@@ -302,8 +302,20 @@ export default function OwnerExecutiveDashboard() {
         capacity: Number(trip.kuota || 0),
       };
     });
-  const reportBookings: OwnerReportBooking[] = reportTripRecords.flatMap(
-    (trip): OwnerReportBooking[] => trip.bookings,
+  const reportBookings: OwnerReportBooking[] = bookings.filter(
+    (booking): booking is OwnerReportBooking => {
+      const createdAt = new Date(booking.created_at).getTime();
+      const matchesPeriod =
+        Number.isFinite(createdAt) &&
+        createdAt >= reportStart.getTime() &&
+        createdAt < reportEnd.getTime();
+      const trip = booking.trip_history ?? booking.schedules;
+      const matchesBranch =
+        !reportBranch ||
+        trip?.asal?.toLowerCase() === reportBranch ||
+        trip?.tujuan?.toLowerCase() === reportBranch;
+      return matchesPeriod && matchesBranch;
+    },
   );
   const reportPaidBookings = reportBookings.filter((booking) =>
     ['Terkonfirmasi', 'Dijemput', 'Dalam Perjalanan', 'Selesai'].includes(booking.status),
@@ -343,6 +355,8 @@ export default function OwnerExecutiveDashboard() {
       return routes;
     }, new Map<string, RoutePerformance>()).values(),
   ).sort((a, b) => b.revenue - a.revenue);
+  const reportTripRevenue = routePerformance.reduce((total, route) => total + route.revenue, 0);
+  const reportTripPassengers = routePerformance.reduce((total, route) => total + route.passengers, 0);
 
   const fleetPerformance = Array.from(
     reportTripRecords.reduce<Map<string, FleetPerformance>>((vehicles, trip) => {
@@ -367,10 +381,13 @@ export default function OwnerExecutiveDashboard() {
   const totalPendapatan = reportGrossIncome;
   const biayaOperasional = reportOperatingCost;
   const labaOperasional = reportProfit;
-  const totalPenumpang = reportTripRecords.reduce((total, trip) => total + trip.passengers, 0);
-  const totalKapasitas = reportTripRecords.reduce((total, trip) => total + trip.capacity, 0);
+  const totalPenumpang = reportPaidBookings.reduce(
+    (total, booking) => total + (booking.seat_numbers?.length || 1),
+    0,
+  );
+  const totalKapasitas = routePerformance.reduce((total, route) => total + route.capacity, 0);
   const rataRataOkupansi = totalKapasitas > 0
-    ? Math.min(100, Math.round((totalPenumpang / totalKapasitas) * 100))
+    ? Math.min(100, Math.round((reportTripPassengers / totalKapasitas) * 100))
     : 0;
 
   const cashCount = reportPaidBookings.filter((booking) => booking.is_cash_paid).length;
@@ -381,8 +398,8 @@ export default function OwnerExecutiveDashboard() {
   const persenTunai = reportPaidBookings.length > 0 ? 100 - persenTransfer : 0;
 
   const kinerjaCabang = routePerformance.map((route) => {
-    const kontribusi = reportRevenue > 0
-      ? ((route.revenue / reportRevenue) * 100).toFixed(1).replace('.', ',')
+    const kontribusi = reportTripRevenue > 0
+      ? ((route.revenue / reportTripRevenue) * 100).toFixed(1).replace('.', ',')
       : '0,0';
     const oku = route.capacity > 0
       ? Math.min(100, Math.round((route.passengers / route.capacity) * 100))
@@ -574,7 +591,7 @@ export default function OwnerExecutiveDashboard() {
                       {formatRingkasRupiah(totalPendapatan)}
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-400">Periode terpilih</p>
+                  <p className="text-[11px] text-slate-400">Transaksi pada periode terpilih</p>
                 </div>
 
                 <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-2">
@@ -596,7 +613,7 @@ export default function OwnerExecutiveDashboard() {
                       {totalPenumpang}
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-400">Perjalanan pada periode terpilih</p>
+                  <p className="text-[11px] text-slate-400">Penumpang pada transaksi terkonfirmasi</p>
                 </div>
 
                 <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-2">
@@ -606,7 +623,7 @@ export default function OwnerExecutiveDashboard() {
                       {rataRataOkupansi}%
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-400">Kapasitas pada periode terpilih</p>
+                  <p className="text-[11px] text-slate-400">Perjalanan yang berangkat pada periode terpilih</p>
                 </div>
               </div>
 
@@ -617,7 +634,7 @@ export default function OwnerExecutiveDashboard() {
                   <div className="flex items-start justify-between">
                     <div>
                       <h2 className="text-base font-extrabold text-[#182032]">Pendapatan perjalanan</h2>
-                      <p className="text-xs text-slate-400">Empat bagian dari periode terpilih</p>
+                      <p className="text-xs text-slate-400">Pendapatan perjalanan menurut tanggal keberangkatan</p>
                     </div>
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
                       <span className="w-2.5 h-2.5 rounded-sm bg-[#CE322B]" /> Pendapatan
@@ -648,7 +665,7 @@ export default function OwnerExecutiveDashboard() {
 
                   <div className="flex items-center justify-between text-xs pt-1">
                     <span className="font-bold text-[#182032]">
-                      Total {formatRingkasRupiah(reportRevenue)}
+                      Total {formatRingkasRupiah(reportTripRevenue)}
                     </span>
                     <span className="text-slate-500">{selectedPeriode}</span>
                   </div>
@@ -742,10 +759,10 @@ export default function OwnerExecutiveDashboard() {
                         ))}
                         <tr className="bg-slate-50/70 font-extrabold text-[#182032]">
                           <td className="py-3.5">Total</td>
-                          <td className="py-3.5">Rp {reportRevenue.toLocaleString('id-ID')}</td>
-                          <td className="py-3.5">{totalPenumpang}</td>
+                          <td className="py-3.5">Rp {reportTripRevenue.toLocaleString('id-ID')}</td>
+                          <td className="py-3.5">{reportTripPassengers}</td>
                           <td className="py-3.5">{rataRataOkupansi}%</td>
-                          <td className="py-3.5 text-right">{reportRevenue > 0 ? '100%' : '0%'}</td>
+                          <td className="py-3.5 text-right">{reportTripRevenue > 0 ? '100%' : '0%'}</td>
                         </tr>
                       </tbody>
                     </table>
@@ -757,17 +774,17 @@ export default function OwnerExecutiveDashboard() {
                   <div className="space-y-3">
                     <h2 className="text-base font-extrabold">Sorotan periode terpilih</h2>
                     <span className="inline-block bg-[#194D33] text-[#4ADE80] text-xs font-bold px-3 py-1 rounded-lg">
-                      {reportRevenue > 0 ? 'Ringkasan periode' : 'Belum ada pendapatan'}
+                      {reportTripRevenue > 0 ? 'Ringkasan periode' : 'Belum ada pendapatan'}
                     </span>
 
                     <div className="pt-1">
                       <p className="text-lg font-extrabold leading-snug">
-                        {reportRevenue > 0
+                        {reportTripRevenue > 0
                           ? `${topRoute.kota} berkontribusi ${topRoute.kontribusi}%`
                           : 'Belum ada pendapatan pada filter ini'}
                       </p>
                       <p className="text-xs text-slate-300 mt-1">
-                        {reportRevenue > 0
+                        {reportTripRevenue > 0
                           ? `${formatRingkasRupiah(topRoute.rev)} dari total pendapatan perjalanan.`
                           : 'Pilih periode lain atau periksa transaksi yang sudah dikonfirmasi.'}
                       </p>
@@ -817,7 +834,7 @@ export default function OwnerExecutiveDashboard() {
                 <article className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm">
                   <h2 className="font-extrabold">Sumber pendapatan</h2>
                   <p className="mt-1 text-xs text-slate-500">
-                    Rincian metode bayar untuk transaksi yang terkonfirmasi pada perjalanan terpilih.
+                    Rincian transaksi terkonfirmasi yang dibuat pada periode terpilih.
                   </p>
                   <div className="mt-5 h-3 overflow-hidden rounded-full bg-slate-100">
                     <div className="flex h-full">
@@ -1040,7 +1057,7 @@ export default function OwnerExecutiveDashboard() {
                 <div className="border-b border-slate-100 p-5">
                   <h2 className="font-extrabold">Buku besar transaksi</h2>
                   <p className="mt-1 text-xs text-slate-500">
-                    Rincian pesanan, metode pembayaran, status, dan nilai transaksi untuk perjalanan terpilih.
+                    Rincian pesanan berdasarkan tanggal pemesanan pada periode terpilih.
                   </p>
                 </div>
                 {loading ? (
