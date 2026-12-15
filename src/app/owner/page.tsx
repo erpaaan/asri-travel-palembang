@@ -43,16 +43,31 @@ type RoutePerformance = {
 };
 
 type FleetPerformance = {
+  id: string;
   armada: string;
   plat_nomor: string;
   trips: number;
   passengers: number;
   capacity: number;
   revenue: number;
+  registeredCapacity: number;
+};
+
+type OwnerFleet = {
+  id: string | number;
+  name?: string | null;
+  nama_armada?: string | null;
+  plate_number?: string | null;
+  plat_nomor?: string | null;
+  vehicle_type?: string | null;
+  jenis_mobil?: string | null;
+  capacity?: number | string | null;
+  kapasitas?: number | string | null;
 };
 
 type OwnerReportTrip = {
   id: string | number;
+  armada_id?: string | number | null;
   reportKey: string;
   waktu_berangkat: string;
   asal: string;
@@ -77,6 +92,8 @@ export default function OwnerExecutiveDashboard() {
   const [bookings, setBookings] = useState<any[]>([]);
   const [schedules, setSchedules] = useState<any[]>([]);
   const [tripHistory, setTripHistory] = useState<any[]>([]);
+  const [armadas, setArmadas] = useState<OwnerFleet[]>([]);
+  const [armadaLoadError, setArmadaLoadError] = useState<string | null>(null);
   const [usersList, setUsersList] = useState<any[]>([]);
   const [blacklists, setBlacklists] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -119,6 +136,17 @@ export default function OwnerExecutiveDashboard() {
       .select('*')
       .order('waktu_berangkat', { ascending: true });
     if (history) setTripHistory(history);
+
+    const { data: fleetData, error: fleetError } = await supabase
+      .from('armadas')
+      .select('*')
+      .order('name');
+    if (fleetError) {
+      setArmadaLoadError(fleetError.message);
+    } else {
+      setArmadas(fleetData ?? []);
+      setArmadaLoadError(null);
+    }
 
     const { data: usr } = await supabase
       .from('users')
@@ -358,25 +386,55 @@ export default function OwnerExecutiveDashboard() {
   const reportTripRevenue = routePerformance.reduce((total, route) => total + route.revenue, 0);
   const reportTripPassengers = routePerformance.reduce((total, route) => total + route.passengers, 0);
 
-  const fleetPerformance = Array.from(
-    reportTripRecords.reduce<Map<string, FleetPerformance>>((vehicles, trip) => {
-      const vehicleKey = `${trip.armada}::${trip.plat_nomor}`;
-      const vehicle = vehicles.get(vehicleKey) ?? {
-        armada: trip.armada,
-        plat_nomor: trip.plat_nomor,
-        trips: 0,
-        passengers: 0,
-        capacity: 0,
-        revenue: 0,
-      };
+  const fleetPerformanceByKey = new Map<string, FleetPerformance>();
+  armadas.forEach((fleet) => {
+    const name = fleet.name || fleet.nama_armada || fleet.vehicle_type || fleet.jenis_mobil || 'Armada tanpa nama';
+    const plate = fleet.plate_number || fleet.plat_nomor || '-';
+    const key = `fleet:${fleet.id}`;
+    fleetPerformanceByKey.set(key, {
+      id: key,
+      armada: name,
+      plat_nomor: plate,
+      trips: 0,
+      passengers: 0,
+      capacity: 0,
+      revenue: 0,
+      registeredCapacity: Number(fleet.capacity ?? fleet.kapasitas ?? 0),
+    });
+  });
+
+  reportTripRecords.forEach((trip) => {
+    const normalizedPlate = trip.plat_nomor?.trim().toLowerCase();
+    const normalizedName = trip.armada?.trim().toLowerCase();
+    const registeredFleet = armadas.find((fleet) =>
+      (trip.armada_id && String(fleet.id) === String(trip.armada_id)) ||
+      (normalizedPlate &&
+        (fleet.plate_number || fleet.plat_nomor)?.trim().toLowerCase() === normalizedPlate) ||
+      (normalizedName &&
+        (fleet.name || fleet.nama_armada || fleet.vehicle_type || fleet.jenis_mobil)?.trim().toLowerCase() === normalizedName),
+    );
+    const key = registeredFleet
+      ? `fleet:${registeredFleet.id}`
+      : `trip:${trip.armada_id || trip.plat_nomor || trip.armada}`;
+    const vehicle = fleetPerformanceByKey.get(key) ?? {
+      id: key,
+      armada: trip.armada || 'Armada tidak tercatat',
+      plat_nomor: trip.plat_nomor || '-',
+      trips: 0,
+      passengers: 0,
+      capacity: 0,
+      revenue: 0,
+      registeredCapacity: 0,
+    };
       vehicle.trips += 1;
       vehicle.passengers += trip.passengers;
       vehicle.capacity += trip.capacity;
       vehicle.revenue += trip.revenue;
-      vehicles.set(vehicleKey, vehicle);
-      return vehicles;
-    }, new Map<string, FleetPerformance>()).values(),
-  ).sort((a, b) => (b.passengers / Math.max(b.capacity, 1)) - (a.passengers / Math.max(a.capacity, 1)));
+    fleetPerformanceByKey.set(key, vehicle);
+  });
+  const fleetPerformance = Array.from(fleetPerformanceByKey.values()).sort(
+    (a, b) => (b.passengers / Math.max(b.capacity, 1)) - (a.passengers / Math.max(a.capacity, 1)),
+  );
 
   const totalPendapatan = reportGrossIncome;
   const biayaOperasional = reportOperatingCost;
@@ -684,14 +742,14 @@ export default function OwnerExecutiveDashboard() {
                     {fleetPerformance.length === 0 ? (
                       <p className="text-xs text-slate-500">Belum ada perjalanan pada periode terpilih.</p>
                     ) : fleetPerformance.map((vehicle) => {
-                      const occupancy = vehicle.capacity > 0
+                      const occupancy = vehicle.trips > 0 && vehicle.capacity > 0
                         ? Math.min(100, Math.round((vehicle.passengers / vehicle.capacity) * 100))
                         : 0;
                       return (
-                        <div key={`${vehicle.armada}-${vehicle.plat_nomor}`} className="space-y-1.5">
+                        <div key={vehicle.id} className="space-y-1.5">
                           <div className="flex justify-between gap-3 text-xs font-bold">
                             <span className="truncate">{vehicle.armada || vehicle.plat_nomor}</span>
-                            <span>{occupancy}%</span>
+                            <span>{vehicle.trips > 0 ? `${occupancy}%` : '—'}</span>
                           </div>
                           <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
                             <div
@@ -964,8 +1022,8 @@ export default function OwnerExecutiveDashboard() {
             <section className="space-y-5">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <article className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
-                  <p className="text-xs font-semibold text-slate-500">Armada beroperasi</p>
-                  <p className="mt-2 text-2xl font-extrabold">{fleetPerformance.length}</p>
+                  <p className="text-xs font-semibold text-slate-500">Armada terdaftar</p>
+                  <p className="mt-2 text-2xl font-extrabold">{armadas.length}</p>
                 </article>
                 <article className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
                   <p className="text-xs font-semibold text-slate-500">Kursi terisi</p>
@@ -992,29 +1050,41 @@ export default function OwnerExecutiveDashboard() {
                     Kursi terisi dibanding kapasitas seluruh perjalanan pada periode terpilih.
                   </p>
                 </div>
+                {armadaLoadError && (
+                  <p className="mb-4 rounded-xl bg-red-50 p-4 text-sm text-red-700">
+                    Gagal memuat daftar armada: {armadaLoadError}
+                  </p>
+                )}
                 {loading ? (
                   <p className="py-6 text-sm text-slate-500">Memuat utilisasi armada...</p>
                 ) : fleetPerformance.length === 0 ? (
                   <p className="rounded-xl bg-slate-50 p-5 text-sm text-slate-500">
-                    Belum ada perjalanan armada pada filter cabang dan periode ini.
+                    Belum ada armada yang terdaftar.
                   </p>
                 ) : (
                   <div className="divide-y divide-slate-100">
                     {fleetPerformance.map((vehicle) => {
-                      const occupancy = vehicle.capacity > 0
+                      const hasTrips = vehicle.trips > 0;
+                      const occupancy = hasTrips && vehicle.capacity > 0
                         ? Math.min(100, Math.round((vehicle.passengers / vehicle.capacity) * 100))
                         : 0;
                       return (
-                        <div key={`${vehicle.armada}-${vehicle.plat_nomor}`} className="py-5 first:pt-0 last:pb-0">
+                        <div key={vehicle.id} className="py-5 first:pt-0 last:pb-0">
                           <div className="flex flex-wrap items-start justify-between gap-3">
                             <div>
                               <h3 className="text-sm font-extrabold">{vehicle.armada || 'Armada tidak tercatat'}</h3>
-                              <p className="mt-1 text-xs text-slate-500">{vehicle.plat_nomor} · {vehicle.trips} perjalanan</p>
+                              <p className="mt-1 text-xs text-slate-500">
+                                {vehicle.plat_nomor} · {vehicle.trips} perjalanan pada periode terpilih
+                              </p>
                             </div>
                             <div className="text-right">
-                              <p className="text-sm font-extrabold text-emerald-700">{occupancy}% terisi</p>
+                              <p className="text-sm font-extrabold text-emerald-700">
+                                {hasTrips ? `${occupancy}% terisi` : 'Belum ada perjalanan'}
+                              </p>
                               <p className="mt-1 text-[11px] text-slate-500">
-                                {vehicle.passengers} dari {vehicle.capacity} kursi
+                                {hasTrips
+                                  ? `${vehicle.passengers} dari ${vehicle.capacity} kursi`
+                                  : `${vehicle.registeredCapacity} kursi terdaftar`}
                               </p>
                             </div>
                           </div>
