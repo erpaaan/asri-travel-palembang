@@ -199,85 +199,6 @@ export default function OwnerExecutiveDashboard() {
 
   if (!user) return null;
 
-  // =========================================================
-  // PERHITUNGAN METRIK REAL-TIME DARI SUPABASE
-  // =========================================================
-  const validBookings = bookings.filter((b) =>
-    ['Terkonfirmasi', 'Dijemput', 'Dalam Perjalanan', 'Selesai'].includes(b.status)
-  );
-
-  const realPendapatan = validBookings.reduce((acc, b) => acc + Number(b.total_price || 0), 0);
-  const realKomisiBatal = bookings.reduce((acc, b) => acc + Number(b.cancellation_fee || 0), 0);
-  const totalPendapatan = realPendapatan + realKomisiBatal;
-
-  // Asumsi biaya operasional (BBM, tol, perawatan, fee driver = 75% dari pendapatan)
-  const biayaOperasional = Math.round(totalPendapatan * 0.75);
-  const labaOperasional = totalPendapatan - biayaOperasional;
-
-  const totalPenumpang = validBookings.reduce(
-    (acc, b) => acc + (b.seat_numbers?.length || 1),
-    0
-  );
-
-  const totalKapasitas =
-    schedules.reduce((acc, s) => acc + Number(s.kuota || 0), 0) +
-    tripHistory.reduce((acc, trip) => acc + Number(trip.kuota || 0), 0);
-  const rataRataOkupansi =
-    totalKapasitas > 0 ? Math.min(100, Math.round((totalPenumpang / totalKapasitas) * 100)) : 0;
-
-  // Hitung Okupansi per Jenis Armada (Hiace Premio & Innova Reborn)
-  const hitungOkupansiArmada = (keyword: string) => {
-    const schArmada = schedules.filter((s) =>
-      s.armada?.toLowerCase().includes(keyword.toLowerCase())
-    );
-    const historyArmada = tripHistory.filter((trip) =>
-      trip.armada?.toLowerCase().includes(keyword.toLowerCase())
-    );
-    const kap =
-      schArmada.reduce((acc, s) => acc + Number(s.kuota || 0), 0) +
-      historyArmada.reduce((acc, trip) => acc + Number(trip.kuota || 0), 0);
-    const schIds = schArmada.map((s) => s.id);
-    const historyIds = historyArmada.map((trip) => trip.id);
-    const terisi = validBookings
-      .filter((b) =>
-        b.trip_history_id
-          ? historyIds.includes(b.trip_history_id)
-          : schIds.includes(b.schedule_id)
-      )
-      .reduce((acc, b) => acc + (b.seat_numbers?.length || 1), 0);
-    return kap > 0 ? Math.min(100, Math.round((terisi / kap) * 100)) : 0;
-  };
-
-  const okupansiHiace = hitungOkupansiArmada('hiace');
-  const okupansiInnova = hitungOkupansiArmada('innova');
-
-  // Komposisi Pembayaran (Transfer vs Tunai)
-  const tunaiCount = validBookings.filter((b) => b.is_cash_paid).length;
-  const transferCount = Math.max(0, validBookings.length - tunaiCount);
-  const persenTransfer =
-    validBookings.length > 0 ? Math.round((transferCount / validBookings.length) * 100) : 100;
-  const persenTunai = 100 - persenTransfer;
-
-  // Rincian Kinerja per Cabang / Rute Tujuan
-  const cabangList = ['Palembang', 'Lampung', 'Jakarta'];
-  const kinerjaCabang = cabangList.map((kota) => {
-    const matched = validBookings.filter(
-      (b) => {
-        const trip = b.trip_history ?? b.schedules;
-        return (
-          trip?.tujuan?.toLowerCase() === kota.toLowerCase() ||
-          (kota === 'Palembang' && trip?.asal?.toLowerCase() === 'palembang')
-        );
-      }
-    );
-    const rev = matched.reduce((acc, b) => acc + Number(b.total_price || 0), 0);
-    const pax = matched.reduce((acc, b) => acc + (b.seat_numbers?.length || 1), 0);
-    const kontribusi =
-      totalPendapatan > 0 ? ((rev / totalPendapatan) * 100).toFixed(1).replace('.', ',') : '0';
-    const oku = totalKapasitas > 0 ? Math.min(100, Math.round((pax / totalKapasitas) * 100)) : 0;
-    return { kota, rev, pax, oku, kontribusi };
-  });
-
   // Format Singkat Juta (Contoh: Rp 186 jt atau nominal penuh jika < 1 juta)
   const formatRingkasRupiah = (val: number) => {
     if (val >= 1_000_000) {
@@ -286,14 +207,6 @@ export default function OwnerExecutiveDashboard() {
     }
     return `Rp ${val.toLocaleString('id-ID')}`;
   };
-
-  // Data Grafik Batang Mingguan (4 Minggu)
-  const weeklyBars = [
-    { label: '1–7 Agu', lalu: 32, ini: Math.max(10, Math.round((totalPendapatan / 1_000_000) * 0.2) || 36) },
-    { label: '8–14 Agu', lalu: 35, ini: Math.max(14, Math.round((totalPendapatan / 1_000_000) * 0.24) || 42) },
-    { label: '15–21 Agu', lalu: 44, ini: Math.max(18, Math.round((totalPendapatan / 1_000_000) * 0.26) || 48) },
-    { label: '22–31 Agu', lalu: 54, ini: Math.max(22, Math.round((totalPendapatan / 1_000_000) * 0.3) || 60) },
-  ];
 
   const reportYear = Number(selectedPeriode.match(/\d{4}/)?.[0]) || new Date().getFullYear();
   const reportStart = selectedPeriode.startsWith('Kuartal III')
@@ -413,6 +326,56 @@ export default function OwnerExecutiveDashboard() {
       return vehicles;
     }, new Map<string, FleetPerformance>()).values(),
   ).sort((a, b) => (b.passengers / Math.max(b.capacity, 1)) - (a.passengers / Math.max(a.capacity, 1)));
+
+  const totalPendapatan = reportGrossIncome;
+  const biayaOperasional = reportOperatingCost;
+  const labaOperasional = reportProfit;
+  const totalPenumpang = reportTripRecords.reduce((total, trip) => total + trip.passengers, 0);
+  const totalKapasitas = reportTripRecords.reduce((total, trip) => total + trip.capacity, 0);
+  const rataRataOkupansi = totalKapasitas > 0
+    ? Math.min(100, Math.round((totalPenumpang / totalKapasitas) * 100))
+    : 0;
+
+  const cashCount = reportPaidBookings.filter((booking) => booking.is_cash_paid).length;
+  const transferCount = reportPaidBookings.length - cashCount;
+  const persenTransfer = reportPaidBookings.length > 0
+    ? Math.round((transferCount / reportPaidBookings.length) * 100)
+    : 0;
+  const persenTunai = reportPaidBookings.length > 0 ? 100 - persenTransfer : 0;
+
+  const kinerjaCabang = routePerformance.map((route) => {
+    const kontribusi = reportRevenue > 0
+      ? ((route.revenue / reportRevenue) * 100).toFixed(1).replace('.', ',')
+      : '0,0';
+    const oku = route.capacity > 0
+      ? Math.min(100, Math.round((route.passengers / route.capacity) * 100))
+      : 0;
+    return {
+      kota: `${route.asal} → ${route.tujuan}`,
+      rev: route.revenue,
+      pax: route.passengers,
+      oku,
+      kontribusi,
+    };
+  });
+  const topRoute = kinerjaCabang[0];
+
+  const periodDuration = reportEnd.getTime() - reportStart.getTime();
+  const periodBars = Array.from({ length: 4 }, (_, index) => {
+    const start = new Date(reportStart.getTime() + (periodDuration * index) / 4);
+    const end = new Date(reportStart.getTime() + (periodDuration * (index + 1)) / 4);
+    const revenue = reportTripRecords
+      .filter((trip) => {
+        const departure = new Date(trip.waktu_berangkat).getTime();
+        return departure >= start.getTime() && departure < end.getTime();
+      })
+      .reduce((total, trip) => total + trip.revenue, 0);
+    const endLabel = new Date(end.getTime() - 1);
+    const label = `${start.toLocaleDateString('id-ID', { day: 'numeric', month: 'short' })}–${endLabel.toLocaleDateString('id-ID', { day: 'numeric', month: 'short' })}`;
+    return { label, revenue };
+  });
+
+  const maxPeriodRevenue = Math.max(...periodBars.map((period) => period.revenue), 1);
 
   return (
     <div className="min-h-screen flex bg-[#F8FAFC] text-[#182032] font-sans">
@@ -573,11 +536,8 @@ export default function OwnerExecutiveDashboard() {
                     <span className="text-2xl sm:text-3xl font-extrabold text-[#182032]">
                       {formatRingkasRupiah(totalPendapatan)}
                     </span>
-                    <span className="bg-emerald-50 text-emerald-700 text-[11px] font-bold px-2 py-0.5 rounded-md">
-                      ▲ 12,7%
-                    </span>
                   </div>
-                  <p className="text-[11px] text-slate-400">vs bulan sebelumnya</p>
+                  <p className="text-[11px] text-slate-400">Periode terpilih</p>
                 </div>
 
                 <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-2">
@@ -586,11 +546,10 @@ export default function OwnerExecutiveDashboard() {
                     <span className="text-2xl sm:text-3xl font-extrabold text-[#182032]">
                       {formatRingkasRupiah(labaOperasional)}
                     </span>
-                    <span className="bg-emerald-50 text-emerald-700 text-[11px] font-bold px-2 py-0.5 rounded-md">
-                      ▲ 14,9%
-                    </span>
                   </div>
-                  <p className="text-[11px] text-slate-400">Margin operasional 25%</p>
+                  <p className="text-[11px] text-slate-400">
+                    Margin operasional {totalPendapatan > 0 ? Math.round((labaOperasional / totalPendapatan) * 100) : 0}%
+                  </p>
                 </div>
 
                 <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-2">
@@ -599,11 +558,8 @@ export default function OwnerExecutiveDashboard() {
                     <span className="text-2xl sm:text-3xl font-extrabold text-[#182032]">
                       {totalPenumpang}
                     </span>
-                    <span className="bg-emerald-50 text-emerald-700 text-[11px] font-bold px-2 py-0.5 rounded-md">
-                      ▲ 10,7%
-                    </span>
                   </div>
-                  <p className="text-[11px] text-slate-400">Semua kanal pemesanan</p>
+                  <p className="text-[11px] text-slate-400">Perjalanan pada periode terpilih</p>
                 </div>
 
                 <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-2">
@@ -612,11 +568,8 @@ export default function OwnerExecutiveDashboard() {
                     <span className="text-2xl sm:text-3xl font-extrabold text-[#182032]">
                       {rataRataOkupansi}%
                     </span>
-                    <span className="bg-emerald-50 text-emerald-700 text-[11px] font-bold px-2 py-0.5 rounded-md">
-                      ▲ 4 poin
-                    </span>
                   </div>
-                  <p className="text-[11px] text-slate-400">Kapasitas kursi terisi</p>
+                  <p className="text-[11px] text-slate-400">Kapasitas pada periode terpilih</p>
                 </div>
               </div>
 
@@ -626,43 +579,31 @@ export default function OwnerExecutiveDashboard() {
                 <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm flex flex-col justify-between space-y-6">
                   <div className="flex items-start justify-between">
                     <div>
-                      <h2 className="text-base font-extrabold text-[#182032]">Tren pendapatan</h2>
-                      <p className="text-xs text-slate-400">Perbandingan mingguan • dalam juta rupiah</p>
+                      <h2 className="text-base font-extrabold text-[#182032]">Pendapatan perjalanan</h2>
+                      <p className="text-xs text-slate-400">Empat bagian dari periode terpilih</p>
                     </div>
-                    <div className="flex items-center gap-4 text-xs font-semibold text-slate-500">
-                      <span className="flex items-center gap-1.5">
-                        <span className="w-2.5 h-2.5 rounded-sm bg-[#CE322B]" /> Bulan ini
-                      </span>
-                      <span className="flex items-center gap-1.5">
-                        <span className="w-2.5 h-2.5 rounded-sm bg-slate-300" /> Bulan lalu
-                      </span>
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+                      <span className="w-2.5 h-2.5 rounded-sm bg-[#CE322B]" /> Pendapatan
                     </div>
                   </div>
 
-                  {/* Bar Chart Visual */}
                   <div className="grid grid-cols-4 gap-4 items-end h-44 pt-4 px-2 border-b border-slate-100">
-                    {weeklyBars.map((w) => {
-                      const maxVal = 70;
-                      const hLalu = Math.min(100, Math.round((w.lalu / maxVal) * 100));
-                      const hIni = Math.min(100, Math.round((w.ini / maxVal) * 100));
+                    {periodBars.map((period) => {
+                      const height = period.revenue > 0
+                        ? Math.max(4, Math.round((period.revenue / maxPeriodRevenue) * 100))
+                        : 0;
                       return (
-                        <div key={w.label} className="flex flex-col items-center gap-2 h-full justify-end">
-                          <div className="flex items-end gap-2 h-32">
+                        <div key={period.label} className="flex flex-col items-center gap-2 h-full justify-end">
+                          <div className="flex flex-col items-center justify-end h-32">
+                            <span className="text-[10px] font-extrabold text-[#182032] mb-1 text-center">
+                              {formatRingkasRupiah(period.revenue)}
+                            </span>
                             <div
-                              style={{ height: `${hLalu}%` }}
-                              className="w-6 bg-slate-200 rounded-t-md transition-all"
+                              style={{ height: `${height}%` }}
+                              className="w-8 bg-[#CE322B] rounded-t-md transition-all"
                             />
-                            <div className="flex flex-col items-center justify-end h-full">
-                              <span className="text-[11px] font-extrabold text-[#182032] mb-1">
-                                {w.ini}
-                              </span>
-                              <div
-                                style={{ height: `${hIni}%` }}
-                                className="w-6 bg-[#CE322B] rounded-t-md transition-all"
-                              />
-                            </div>
                           </div>
-                          <span className="text-[11px] text-slate-400 pb-2">{w.label}</span>
+                          <span className="text-[11px] text-slate-400 pb-2">{period.label}</span>
                         </div>
                       );
                     })}
@@ -670,11 +611,9 @@ export default function OwnerExecutiveDashboard() {
 
                   <div className="flex items-center justify-between text-xs pt-1">
                     <span className="font-bold text-[#182032]">
-                      Total Rp {totalPendapatan.toLocaleString('id-ID')}
+                      Total {formatRingkasRupiah(reportRevenue)}
                     </span>
-                    <span className="font-bold text-emerald-700">
-                      +12,7% dibanding bulan lalu
-                    </span>
+                    <span className="text-slate-500">{selectedPeriode}</span>
                   </div>
                 </div>
 
@@ -688,33 +627,27 @@ export default function OwnerExecutiveDashboard() {
                       <p className="text-xs text-slate-400">Rata-rata kursi terisi per armada</p>
                     </div>
 
-                    {/* Progress Bar Hiace Premio */}
-                    <div className="space-y-1.5">
-                      <div className="flex justify-between text-xs font-bold">
-                        <span>Hiace Premio</span>
-                        <span>{okupansiHiace}%</span>
-                      </div>
-                      <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
-                        <div
-                          style={{ width: `${okupansiHiace}%` }}
-                          className="h-full bg-[#198754] rounded-full transition-all"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Progress Bar Innova Reborn */}
-                    <div className="space-y-1.5">
-                      <div className="flex justify-between text-xs font-bold">
-                        <span>Innova Reborn</span>
-                        <span>{okupansiInnova}%</span>
-                      </div>
-                      <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
-                        <div
-                          style={{ width: `${okupansiInnova}%` }}
-                          className="h-full bg-[#198754] rounded-full transition-all"
-                        />
-                      </div>
-                    </div>
+                    {fleetPerformance.length === 0 ? (
+                      <p className="text-xs text-slate-500">Belum ada perjalanan pada periode terpilih.</p>
+                    ) : fleetPerformance.map((vehicle) => {
+                      const occupancy = vehicle.capacity > 0
+                        ? Math.min(100, Math.round((vehicle.passengers / vehicle.capacity) * 100))
+                        : 0;
+                      return (
+                        <div key={`${vehicle.armada}-${vehicle.plat_nomor}`} className="space-y-1.5">
+                          <div className="flex justify-between gap-3 text-xs font-bold">
+                            <span className="truncate">{vehicle.armada || vehicle.plat_nomor}</span>
+                            <span>{occupancy}%</span>
+                          </div>
+                          <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                            <div
+                              style={{ width: `${occupancy}%` }}
+                              className="h-full bg-[#198754] rounded-full transition-all"
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
 
                   {/* Komposisi Pembayaran */}
@@ -741,8 +674,8 @@ export default function OwnerExecutiveDashboard() {
                 {/* Tabel Kinerja cabang (7 cols) */}
                 <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm space-y-4">
                   <div>
-                    <h2 className="text-base font-extrabold text-[#182032]">Kinerja cabang</h2>
-                    <p className="text-xs text-slate-400">Kontribusi terhadap pendapatan bulan ini</p>
+                    <h2 className="text-base font-extrabold text-[#182032]">Kinerja cabang / rute</h2>
+                    <p className="text-xs text-slate-400">Kontribusi terhadap pendapatan perjalanan pada periode terpilih</p>
                   </div>
 
                   <div className="overflow-x-auto">
@@ -772,10 +705,10 @@ export default function OwnerExecutiveDashboard() {
                         ))}
                         <tr className="bg-slate-50/70 font-extrabold text-[#182032]">
                           <td className="py-3.5">Total</td>
-                          <td className="py-3.5">Rp {totalPendapatan.toLocaleString('id-ID')}</td>
+                          <td className="py-3.5">Rp {reportRevenue.toLocaleString('id-ID')}</td>
                           <td className="py-3.5">{totalPenumpang}</td>
                           <td className="py-3.5">{rataRataOkupansi}%</td>
-                          <td className="py-3.5 text-right">100%</td>
+                          <td className="py-3.5 text-right">{reportRevenue > 0 ? '100%' : '0%'}</td>
                         </tr>
                       </tbody>
                     </table>
@@ -785,17 +718,21 @@ export default function OwnerExecutiveDashboard() {
                 {/* Kartu Navy Gelap: Sorotan bulan ini (5 cols) */}
                 <div className="lg:col-span-5 bg-[#182032] text-white rounded-3xl p-6 shadow-md flex flex-col justify-between space-y-5">
                   <div className="space-y-3">
-                    <h2 className="text-base font-extrabold">Sorotan bulan ini</h2>
+                    <h2 className="text-base font-extrabold">Sorotan periode terpilih</h2>
                     <span className="inline-block bg-[#194D33] text-[#4ADE80] text-xs font-bold px-3 py-1 rounded-lg">
-                      ↗ Pertumbuhan positif
+                      {reportRevenue > 0 ? 'Ringkasan periode' : 'Belum ada pendapatan'}
                     </span>
 
                     <div className="pt-1">
                       <p className="text-lg font-extrabold leading-snug">
-                        Palembang berkontribusi {kinerjaCabang[0]?.kontribusi || '51,6'}%
+                        {reportRevenue > 0
+                          ? `${topRoute.kota} berkontribusi ${topRoute.kontribusi}%`
+                          : 'Belum ada pendapatan pada filter ini'}
                       </p>
                       <p className="text-xs text-slate-300 mt-1">
-                        {formatRingkasRupiah(kinerjaCabang[0]?.rev || 0)} dari total pendapatan seluruh cabang.
+                        {reportRevenue > 0
+                          ? `${formatRingkasRupiah(topRoute.rev)} dari total pendapatan perjalanan.`
+                          : 'Pilih periode lain atau periksa transaksi yang sudah dikonfirmasi.'}
                       </p>
                     </div>
                   </div>
@@ -803,7 +740,7 @@ export default function OwnerExecutiveDashboard() {
                   <div className="border-t border-slate-700/80 pt-4 space-y-2.5 text-xs">
                     <div className="flex justify-between">
                       <span className="text-slate-400">Pendapatan</span>
-                      <span className="font-bold">{formatRingkasRupiah(totalPendapatan)}</span>
+                      <span className="font-bold">{formatRingkasRupiah(reportGrossIncome)}</span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-slate-400">Biaya operasional</span>
