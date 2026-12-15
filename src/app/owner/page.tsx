@@ -51,6 +51,19 @@ type FleetPerformance = {
   revenue: number;
 };
 
+type OwnerReportTrip = {
+  id: string | number;
+  reportKey: string;
+  waktu_berangkat: string;
+  asal: string;
+  tujuan: string;
+  armada: string;
+  plat_nomor: string;
+  kuota: number;
+  status?: string;
+  is_archived?: boolean;
+};
+
 export default function OwnerExecutiveDashboard() {
   const router = useRouter();
   const [user, setUser] = useState<any>(null);
@@ -222,15 +235,38 @@ export default function OwnerExecutiveDashboard() {
   const reportBranch = selectedCabang === 'Semua Cabang'
     ? null
     : selectedCabang.replace('Cabang ', '').toLowerCase();
-  const reportTripRecords = [
-    ...tripHistory.map((trip) => ({ ...trip, reportKey: `history:${trip.id}`, isHistory: true })),
-    ...schedules
-      .filter((schedule) =>
-        !schedule.is_archived &&
-        !['Selesai', 'Menunggu Penjadwalan'].includes(schedule.status),
-      )
-      .map((schedule) => ({ ...schedule, reportKey: `schedule:${schedule.id}`, isHistory: false })),
-  ]
+  const reportTripsByKey = new Map<string, OwnerReportTrip>();
+  tripHistory.forEach((trip) => {
+    const reportKey = `history:${trip.id}`;
+    reportTripsByKey.set(reportKey, { ...trip, reportKey });
+  });
+  schedules
+    .filter((schedule) =>
+      !schedule.is_archived &&
+      !['Selesai', 'Menunggu Penjadwalan'].includes(schedule.status),
+    )
+    .forEach((schedule) => {
+      const reportKey = `schedule:${schedule.id}`;
+      reportTripsByKey.set(reportKey, { ...schedule, reportKey });
+    });
+
+  bookings.forEach((booking) => {
+    const isHistory = Boolean(booking.trip_history_id);
+    const relatedTrip = isHistory ? booking.trip_history : booking.schedules;
+    if (!relatedTrip || (!isHistory && !relatedTrip.is_archived && relatedTrip.status !== 'Selesai')) {
+      return;
+    }
+
+    const tripId = isHistory ? booking.trip_history_id : booking.schedule_id;
+    if (tripId == null) return;
+
+    const reportKey = `${isHistory ? 'history' : 'schedule'}:${tripId}`;
+    if (!reportTripsByKey.has(reportKey)) {
+      reportTripsByKey.set(reportKey, { ...relatedTrip, id: tripId, reportKey });
+    }
+  });
+
+  const reportTripRecords = Array.from(reportTripsByKey.values())
     .filter((trip) => {
       const departure = new Date(trip.waktu_berangkat).getTime();
       const matchesPeriod =
@@ -244,11 +280,12 @@ export default function OwnerExecutiveDashboard() {
       return matchesPeriod && matchesBranch;
     })
     .map((trip) => {
-      const relatedBookings = bookings.filter((booking) =>
-        trip.isHistory
-          ? booking.trip_history_id === trip.id
-          : !booking.trip_history_id && booking.schedule_id === trip.id,
-      );
+      const relatedBookings = bookings.filter((booking) => {
+        const bookingKey = booking.trip_history_id
+          ? `history:${booking.trip_history_id}`
+          : `schedule:${booking.schedule_id}`;
+        return bookingKey === trip.reportKey;
+      });
       const paidBookings = relatedBookings.filter((booking) =>
         ['Terkonfirmasi', 'Dijemput', 'Dalam Perjalanan', 'Selesai'].includes(booking.status),
       );
