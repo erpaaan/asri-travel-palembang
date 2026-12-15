@@ -16,6 +16,41 @@ type OwnerMenu =
   | 'laporan'
   | 'akun';
 
+type OwnerReportBooking = {
+  id: string | number;
+  booking_code: string;
+  created_at: string;
+  customer_name: string;
+  status: string;
+  total_price: number | null;
+  cancellation_fee: number | null;
+  is_cash_paid: boolean | null;
+  payment_method: string | null;
+  trip_history_id: string | null;
+  schedule_id: string;
+  trip_history?: { asal?: string; tujuan?: string; armada?: string } | null;
+  schedules?: { asal?: string; tujuan?: string; armada?: string } | null;
+  seat_numbers?: number[] | null;
+};
+
+type RoutePerformance = {
+  asal: string;
+  tujuan: string;
+  trips: number;
+  passengers: number;
+  capacity: number;
+  revenue: number;
+};
+
+type FleetPerformance = {
+  armada: string;
+  plat_nomor: string;
+  trips: number;
+  passengers: number;
+  capacity: number;
+  revenue: number;
+};
+
 export default function OwnerExecutiveDashboard() {
   const router = useRouter();
   const [user, setUser] = useState<any>(null);
@@ -259,6 +294,125 @@ export default function OwnerExecutiveDashboard() {
     { label: '15–21 Agu', lalu: 44, ini: Math.max(18, Math.round((totalPendapatan / 1_000_000) * 0.26) || 48) },
     { label: '22–31 Agu', lalu: 54, ini: Math.max(22, Math.round((totalPendapatan / 1_000_000) * 0.3) || 60) },
   ];
+
+  const reportYear = Number(selectedPeriode.match(/\d{4}/)?.[0]) || new Date().getFullYear();
+  const reportStart = selectedPeriode.startsWith('Kuartal III')
+    ? new Date(reportYear, 6, 1)
+    : selectedPeriode.startsWith('Tahun')
+      ? new Date(reportYear, 0, 1)
+      : new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+  const reportEnd = selectedPeriode.startsWith('Kuartal III')
+    ? new Date(reportYear, 9, 1)
+    : selectedPeriode.startsWith('Tahun')
+      ? new Date(reportYear + 1, 0, 1)
+      : new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1);
+  const reportBranch = selectedCabang === 'Semua Cabang'
+    ? null
+    : selectedCabang.replace('Cabang ', '').toLowerCase();
+  const reportTripRecords = [
+    ...tripHistory.map((trip) => ({ ...trip, reportKey: `history:${trip.id}`, isHistory: true })),
+    ...schedules
+      .filter((schedule) =>
+        !schedule.is_archived &&
+        !['Selesai', 'Menunggu Penjadwalan'].includes(schedule.status),
+      )
+      .map((schedule) => ({ ...schedule, reportKey: `schedule:${schedule.id}`, isHistory: false })),
+  ]
+    .filter((trip) => {
+      const departure = new Date(trip.waktu_berangkat).getTime();
+      const matchesPeriod =
+        Number.isFinite(departure) &&
+        departure >= reportStart.getTime() &&
+        departure < reportEnd.getTime();
+      const matchesBranch =
+        !reportBranch ||
+        trip.asal?.toLowerCase() === reportBranch ||
+        trip.tujuan?.toLowerCase() === reportBranch;
+      return matchesPeriod && matchesBranch;
+    })
+    .map((trip) => {
+      const relatedBookings = bookings.filter((booking) =>
+        trip.isHistory
+          ? booking.trip_history_id === trip.id
+          : !booking.trip_history_id && booking.schedule_id === trip.id,
+      );
+      const paidBookings = relatedBookings.filter((booking) =>
+        ['Terkonfirmasi', 'Dijemput', 'Dalam Perjalanan', 'Selesai'].includes(booking.status),
+      );
+      const passengers = paidBookings.reduce(
+        (total, booking) => total + (booking.seat_numbers?.length || 1),
+        0,
+      );
+
+      return {
+        ...trip,
+        bookings: relatedBookings,
+        passengers,
+        revenue: paidBookings.reduce((total, booking) => total + Number(booking.total_price || 0), 0),
+        capacity: Number(trip.kuota || 0),
+      };
+    });
+  const reportBookings: OwnerReportBooking[] = reportTripRecords.flatMap(
+    (trip): OwnerReportBooking[] => trip.bookings,
+  );
+  const reportPaidBookings = reportBookings.filter((booking) =>
+    ['Terkonfirmasi', 'Dijemput', 'Dalam Perjalanan', 'Selesai'].includes(booking.status),
+  );
+  const reportRevenue = reportPaidBookings.reduce(
+    (total, booking) => total + Number(booking.total_price || 0),
+    0,
+  );
+  const reportCancellationFees = reportBookings.reduce(
+    (total, booking) => total + Number(booking.cancellation_fee || 0),
+    0,
+  );
+  const reportGrossIncome = reportRevenue + reportCancellationFees;
+  const reportOperatingCost = Math.round(reportGrossIncome * 0.75);
+  const reportProfit = reportGrossIncome - reportOperatingCost;
+  const reportCashIncome = reportPaidBookings
+    .filter((booking) => booking.is_cash_paid)
+    .reduce((total, booking) => total + Number(booking.total_price || 0), 0);
+  const reportTransferIncome = Math.max(0, reportRevenue - reportCashIncome);
+
+  const routePerformance = Array.from(
+    reportTripRecords.reduce<Map<string, RoutePerformance>>((routes, trip) => {
+      const routeKey = `${trip.asal}::${trip.tujuan}`;
+      const route = routes.get(routeKey) ?? {
+        asal: trip.asal,
+        tujuan: trip.tujuan,
+        trips: 0,
+        passengers: 0,
+        capacity: 0,
+        revenue: 0,
+      };
+      route.trips += 1;
+      route.passengers += trip.passengers;
+      route.capacity += trip.capacity;
+      route.revenue += trip.revenue;
+      routes.set(routeKey, route);
+      return routes;
+    }, new Map<string, RoutePerformance>()).values(),
+  ).sort((a, b) => b.revenue - a.revenue);
+
+  const fleetPerformance = Array.from(
+    reportTripRecords.reduce<Map<string, FleetPerformance>>((vehicles, trip) => {
+      const vehicleKey = `${trip.armada}::${trip.plat_nomor}`;
+      const vehicle = vehicles.get(vehicleKey) ?? {
+        armada: trip.armada,
+        plat_nomor: trip.plat_nomor,
+        trips: 0,
+        passengers: 0,
+        capacity: 0,
+        revenue: 0,
+      };
+      vehicle.trips += 1;
+      vehicle.passengers += trip.passengers;
+      vehicle.capacity += trip.capacity;
+      vehicle.revenue += trip.revenue;
+      vehicles.set(vehicleKey, vehicle);
+      return vehicles;
+    }, new Map<string, FleetPerformance>()).values(),
+  ).sort((a, b) => (b.passengers / Math.max(b.capacity, 1)) - (a.passengers / Math.max(a.capacity, 1)));
 
   return (
     <div className="min-h-screen flex bg-[#F8FAFC] text-[#182032] font-sans">
@@ -667,64 +821,309 @@ export default function OwnerExecutiveDashboard() {
             </>
           )}
 
-          {/* =========================================================
-              VIEW LAPORAN KEUANGAN DETAIL (MENU LAPORAN / PENDAPATAN)
-             ========================================================= */}
-          {(activeMenu === 'laporan' ||
-            activeMenu === 'pendapatan' ||
-            activeMenu === 'cabang' ||
-            activeMenu === 'armada') && (
-            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
-              <div className="p-5 border-b border-slate-100 flex items-center justify-between">
-                <div>
-                  <h2 className="text-base font-extrabold">
-                    Buku Besar Transaksi & Potongan Komisi Pembatalan
-                  </h2>
-                  <p className="text-xs text-slate-400">
-                    Termasuk pendapatan potongan komisi 15% pembatalan setelah surat jalan: Rp{' '}
-                    {realKomisiBatal.toLocaleString('id-ID')}
+          {activeMenu === 'pendapatan' && (
+            <section className="space-y-5">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                {[
+                  { label: 'Pendapatan perjalanan', value: reportRevenue, tone: 'text-[#182032]' },
+                  { label: 'Komisi pembatalan', value: reportCancellationFees, tone: 'text-amber-700' },
+                  { label: 'Estimasi biaya operasional', value: reportOperatingCost, tone: 'text-[#CE322B]' },
+                  { label: 'Estimasi laba operasional', value: reportProfit, tone: 'text-emerald-700' },
+                ].map((metric) => (
+                  <article key={metric.label} className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+                    <p className="text-xs font-semibold text-slate-500">{metric.label}</p>
+                    <p className={`mt-2 text-xl font-extrabold ${metric.tone}`}>
+                      {formatRingkasRupiah(metric.value)}
+                    </p>
+                  </article>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+                <article className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm">
+                  <h2 className="font-extrabold">Sumber pendapatan</h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Rincian metode bayar untuk transaksi yang terkonfirmasi pada perjalanan terpilih.
+                  </p>
+                  <div className="mt-5 h-3 overflow-hidden rounded-full bg-slate-100">
+                    <div className="flex h-full">
+                      <div
+                        className="bg-[#CE322B]"
+                        style={{ width: `${reportRevenue ? (reportCashIncome / reportRevenue) * 100 : 0}%` }}
+                      />
+                      <div
+                        className="bg-emerald-600"
+                        style={{ width: `${reportRevenue ? (reportTransferIncome / reportRevenue) * 100 : 0}%` }}
+                      />
+                    </div>
+                  </div>
+                  <div className="mt-4 grid grid-cols-2 gap-4">
+                    <div className="rounded-xl bg-red-50 p-4">
+                      <p className="text-xs font-semibold text-slate-500">Tunai</p>
+                      <p className="mt-1 font-extrabold text-[#CE322B]">{formatRingkasRupiah(reportCashIncome)}</p>
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        {reportPaidBookings.filter((booking) => booking.is_cash_paid).length} transaksi
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-emerald-50 p-4">
+                      <p className="text-xs font-semibold text-slate-500">Transfer / lainnya</p>
+                      <p className="mt-1 font-extrabold text-emerald-700">{formatRingkasRupiah(reportTransferIncome)}</p>
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        {reportPaidBookings.filter((booking) => !booking.is_cash_paid).length} transaksi
+                      </p>
+                    </div>
+                  </div>
+                </article>
+
+                <article className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm">
+                  <h2 className="font-extrabold">Ringkasan perhitungan</h2>
+                  <dl className="mt-4 divide-y divide-slate-100 text-sm">
+                    <div className="flex justify-between gap-4 py-3">
+                      <dt className="text-slate-500">Pendapatan terkonfirmasi</dt>
+                      <dd className="font-bold">{formatRingkasRupiah(reportRevenue)}</dd>
+                    </div>
+                    <div className="flex justify-between gap-4 py-3">
+                      <dt className="text-slate-500">Komisi pembatalan tercatat</dt>
+                      <dd className="font-bold">{formatRingkasRupiah(reportCancellationFees)}</dd>
+                    </div>
+                    <div className="flex justify-between gap-4 py-3">
+                      <dt className="text-slate-500">Total pendapatan</dt>
+                      <dd className="font-extrabold">{formatRingkasRupiah(reportGrossIncome)}</dd>
+                    </div>
+                    <div className="flex justify-between gap-4 py-3">
+                      <dt className="text-slate-500">Estimasi laba setelah biaya</dt>
+                      <dd className="font-extrabold text-emerald-700">{formatRingkasRupiah(reportProfit)}</dd>
+                    </div>
+                  </dl>
+                  <p className="mt-2 rounded-xl bg-amber-50 p-3 text-xs leading-relaxed text-amber-800">
+                    Biaya operasional diestimasi sebesar 75% dari total pendapatan. Sesuaikan dengan pembukuan aktual sebelum mengambil keputusan.
+                  </p>
+                </article>
+              </div>
+            </section>
+          )}
+
+          {activeMenu === 'cabang' && (
+            <section className="space-y-5">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <article className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+                  <p className="text-xs font-semibold text-slate-500">Total perjalanan</p>
+                  <p className="mt-2 text-2xl font-extrabold">{routePerformance.reduce((sum, route) => sum + route.trips, 0)}</p>
+                </article>
+                <article className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+                  <p className="text-xs font-semibold text-slate-500">Total penumpang</p>
+                  <p className="mt-2 text-2xl font-extrabold">{routePerformance.reduce((sum, route) => sum + route.passengers, 0)}</p>
+                </article>
+                <article className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+                  <p className="text-xs font-semibold text-slate-500">Pendapatan perjalanan</p>
+                  <p className="mt-2 text-xl font-extrabold text-emerald-700">
+                    {formatRingkasRupiah(routePerformance.reduce((sum, route) => sum + route.revenue, 0))}
+                  </p>
+                </article>
+              </div>
+
+              <article className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
+                <div className="border-b border-slate-100 p-5">
+                  <h2 className="font-extrabold">Kinerja perjalanan per rute</h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Kapasitas dan okupansi dihitung dari perjalanan yang berangkat pada periode terpilih.
                   </p>
                 </div>
+                {loading ? (
+                  <p className="p-6 text-sm text-slate-500">Memuat data rute...</p>
+                ) : routePerformance.length === 0 ? (
+                  <p className="p-6 text-sm text-slate-500">Belum ada perjalanan pada filter cabang dan periode ini.</p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[760px] text-left text-xs">
+                      <thead className="bg-slate-50 text-[10px] font-bold uppercase text-slate-400">
+                        <tr>
+                          <th className="p-4">Rute</th>
+                          <th className="p-4">Perjalanan</th>
+                          <th className="p-4">Penumpang</th>
+                          <th className="p-4">Kapasitas</th>
+                          <th className="p-4">Okupansi</th>
+                          <th className="p-4 text-right">Pendapatan</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {routePerformance.map((route) => (
+                          <tr key={`${route.asal}-${route.tujuan}`}>
+                            <td className="p-4 font-bold text-slate-800">{route.asal} → {route.tujuan}</td>
+                            <td className="p-4">{route.trips}</td>
+                            <td className="p-4">{route.passengers}</td>
+                            <td className="p-4">{route.capacity} kursi</td>
+                            <td className="p-4">
+                              {route.capacity > 0
+                                ? `${Math.min(100, Math.round((route.passengers / route.capacity) * 100))}%`
+                                : '0%'}
+                            </td>
+                            <td className="p-4 text-right font-bold">{formatRingkasRupiah(route.revenue)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </article>
+            </section>
+          )}
+
+          {activeMenu === 'armada' && (
+            <section className="space-y-5">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <article className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+                  <p className="text-xs font-semibold text-slate-500">Armada beroperasi</p>
+                  <p className="mt-2 text-2xl font-extrabold">{fleetPerformance.length}</p>
+                </article>
+                <article className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+                  <p className="text-xs font-semibold text-slate-500">Kursi terisi</p>
+                  <p className="mt-2 text-2xl font-extrabold">
+                    {fleetPerformance.reduce((sum, vehicle) => sum + vehicle.passengers, 0)}
+                  </p>
+                </article>
+                <article className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+                  <p className="text-xs font-semibold text-slate-500">Rata-rata okupansi</p>
+                  <p className="mt-2 text-2xl font-extrabold text-emerald-700">
+                    {(() => {
+                      const occupied = fleetPerformance.reduce((sum, vehicle) => sum + vehicle.passengers, 0);
+                      const capacity = fleetPerformance.reduce((sum, vehicle) => sum + vehicle.capacity, 0);
+                      return capacity > 0 ? `${Math.min(100, Math.round((occupied / capacity) * 100))}%` : '0%';
+                    })()}
+                  </p>
+                </article>
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-[10px] font-bold uppercase text-slate-400 border-b">
-                    <tr>
-                      <th className="p-3.5">Kode</th>
-                      <th className="p-3.5">Tanggal</th>
-                      <th className="p-3.5">Penumpang</th>
-                      <th className="p-3.5">Rute & Armada</th>
-                      <th className="p-3.5">Pembayaran</th>
-                      <th className="p-3.5">Status</th>
-                      <th className="p-3.5 text-right">Nominal</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {bookings.map((b) => (
-                      <tr key={b.id}>
-                        <td className="p-3.5 font-bold text-[#CE322B]">{b.booking_code}</td>
-                        <td className="p-3.5 text-slate-500">
-                          {new Date(b.created_at).toLocaleDateString('id-ID')}
-                        </td>
-                        <td className="p-3.5 font-semibold">{b.customer_name}</td>
-                        <td className="p-3.5">
-                          {(b.trip_history ?? b.schedules)?.asal} → {(b.trip_history ?? b.schedules)?.tujuan} ({(b.trip_history ?? b.schedules)?.armada})
-                        </td>
-                        <td className="p-3.5">{b.payment_method || '-'}</td>
-                        <td className="p-3.5">
-                          <span className="px-2.5 py-1 rounded-full bg-slate-100 font-bold text-[11px]">
-                            {b.status}
-                          </span>
-                        </td>
-                        <td className="p-3.5 text-right font-bold">
-                          Rp {Number(b.total_price).toLocaleString('id-ID')}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+
+              <article className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+                <div className="mb-5">
+                  <h2 className="font-extrabold">Utilisasi armada</h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Kursi terisi dibanding kapasitas seluruh perjalanan pada periode terpilih.
+                  </p>
+                </div>
+                {loading ? (
+                  <p className="py-6 text-sm text-slate-500">Memuat utilisasi armada...</p>
+                ) : fleetPerformance.length === 0 ? (
+                  <p className="rounded-xl bg-slate-50 p-5 text-sm text-slate-500">
+                    Belum ada perjalanan armada pada filter cabang dan periode ini.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {fleetPerformance.map((vehicle) => {
+                      const occupancy = vehicle.capacity > 0
+                        ? Math.min(100, Math.round((vehicle.passengers / vehicle.capacity) * 100))
+                        : 0;
+                      return (
+                        <div key={`${vehicle.armada}-${vehicle.plat_nomor}`} className="py-5 first:pt-0 last:pb-0">
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                              <h3 className="text-sm font-extrabold">{vehicle.armada || 'Armada tidak tercatat'}</h3>
+                              <p className="mt-1 text-xs text-slate-500">{vehicle.plat_nomor} · {vehicle.trips} perjalanan</p>
+                            </div>
+                            <div className="text-right">
+                              <p className="text-sm font-extrabold text-emerald-700">{occupancy}% terisi</p>
+                              <p className="mt-1 text-[11px] text-slate-500">
+                                {vehicle.passengers} dari {vehicle.capacity} kursi
+                              </p>
+                            </div>
+                          </div>
+                          <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-slate-100">
+                            <div
+                              className="h-full rounded-full bg-emerald-600 transition-all"
+                              style={{ width: `${occupancy}%` }}
+                            />
+                          </div>
+                          <p className="mt-2 text-xs text-slate-500">
+                            Pendapatan perjalanan: <strong className="text-slate-700">{formatRingkasRupiah(vehicle.revenue)}</strong>
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </article>
+            </section>
+          )}
+
+          {activeMenu === 'laporan' && (
+            <section className="space-y-5">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <article className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+                  <p className="text-xs font-semibold text-slate-500">Transaksi pada filter</p>
+                  <p className="mt-2 text-2xl font-extrabold">{reportBookings.length}</p>
+                </article>
+                <article className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+                  <p className="text-xs font-semibold text-slate-500">Pendapatan terkonfirmasi</p>
+                  <p className="mt-2 text-xl font-extrabold text-emerald-700">{formatRingkasRupiah(reportRevenue)}</p>
+                </article>
+                <article className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+                  <p className="text-xs font-semibold text-slate-500">Komisi pembatalan</p>
+                  <p className="mt-2 text-xl font-extrabold text-amber-700">{formatRingkasRupiah(reportCancellationFees)}</p>
+                </article>
               </div>
-            </div>
+
+              <article className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
+                <div className="border-b border-slate-100 p-5">
+                  <h2 className="font-extrabold">Buku besar transaksi</h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Rincian pesanan, metode pembayaran, status, dan nilai transaksi untuk perjalanan terpilih.
+                  </p>
+                </div>
+                {loading ? (
+                  <p className="p-6 text-sm text-slate-500">Memuat transaksi...</p>
+                ) : reportBookings.length === 0 ? (
+                  <p className="p-6 text-sm text-slate-500">Belum ada transaksi pada filter cabang dan periode ini.</p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[920px] text-left text-xs">
+                      <thead className="bg-slate-50 text-[10px] font-bold uppercase text-slate-400">
+                        <tr>
+                          <th className="p-3.5">Kode / tanggal pesan</th>
+                          <th className="p-3.5">Penumpang</th>
+                          <th className="p-3.5">Rute & armada</th>
+                          <th className="p-3.5">Pembayaran</th>
+                          <th className="p-3.5">Status</th>
+                          <th className="p-3.5 text-right">Nilai pesanan</th>
+                          <th className="p-3.5 text-right">Komisi batal</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {[...reportBookings]
+                          .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+                          .map((booking) => {
+                            const trip = booking.trip_history ?? booking.schedules;
+                            return (
+                              <tr key={booking.id}>
+                                <td className="p-3.5">
+                                  <span className="font-bold text-[#CE322B]">{booking.booking_code}</span>
+                                  <span className="mt-1 block text-slate-500">
+                                    {new Date(booking.created_at).toLocaleDateString('id-ID')}
+                                  </span>
+                                </td>
+                                <td className="p-3.5 font-semibold">{booking.customer_name}</td>
+                                <td className="p-3.5">
+                                  {trip?.asal || '-'} → {trip?.tujuan || '-'}
+                                  <span className="mt-1 block text-slate-500">{trip?.armada || '-'}</span>
+                                </td>
+                                <td className="p-3.5">{booking.payment_method || (booking.is_cash_paid ? 'Tunai' : 'Belum tercatat')}</td>
+                                <td className="p-3.5">
+                                  <span className="rounded-full bg-slate-100 px-2.5 py-1 font-bold">{booking.status}</span>
+                                </td>
+                                <td className="p-3.5 text-right font-bold">
+                                  {formatRingkasRupiah(Number(booking.total_price || 0))}
+                                </td>
+                                <td className="p-3.5 text-right">
+                                  {formatRingkasRupiah(Number(booking.cancellation_fee || 0))}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </article>
+            </section>
           )}
 
           {/* =========================================================
