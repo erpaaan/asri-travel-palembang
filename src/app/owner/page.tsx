@@ -2,10 +2,9 @@
 
 import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
 import {
-  Archive, ArrowUpRight, Download, LogOut, ShieldBan, UserPlus
+  ArrowUpRight, Download, LogOut, ShieldBan, UserPlus
 } from 'lucide-react';
 
 type OwnerMenu =
@@ -68,6 +67,7 @@ type OwnerFleet = {
 type OwnerReportTrip = {
   id: string | number;
   armada_id?: string | number | null;
+  legacy_schedule_id?: string | number | null;
   reportKey: string;
   waktu_berangkat: string;
   asal: string;
@@ -92,6 +92,7 @@ export default function OwnerExecutiveDashboard() {
   const [bookings, setBookings] = useState<any[]>([]);
   const [schedules, setSchedules] = useState<any[]>([]);
   const [tripHistory, setTripHistory] = useState<any[]>([]);
+  const [tripDataLoadError, setTripDataLoadError] = useState<string | null>(null);
   const [armadas, setArmadas] = useState<OwnerFleet[]>([]);
   const [armadaLoadError, setArmadaLoadError] = useState<string | null>(null);
   const [usersList, setUsersList] = useState<any[]>([]);
@@ -124,18 +125,20 @@ export default function OwnerExecutiveDashboard() {
       .order('created_at', { ascending: false });
     if (bkg) setBookings(bkg);
 
-    const { data: sch } = await supabase
+    const { data: sch, error: scheduleError } = await supabase
       .from('schedules')
       .select('*')
-      .eq('is_archived', false)
       .order('waktu_berangkat', { ascending: true });
-    if (sch) setSchedules(sch);
+    setSchedules(sch ?? []);
 
-    const { data: history } = await supabase
+    const { data: history, error: historyError } = await supabase
       .from('trip_history')
       .select('*')
       .order('waktu_berangkat', { ascending: true });
-    if (history) setTripHistory(history);
+    setTripHistory(history ?? []);
+    const tripDataErrors = [scheduleError?.message, historyError?.message]
+      .filter((message): message is string => Boolean(message));
+    setTripDataLoadError(tripDataErrors.length > 0 ? tripDataErrors.join(' | ') : null);
 
     const { data: fleetData, error: fleetError } = await supabase
       .from('armadas')
@@ -264,9 +267,12 @@ export default function OwnerExecutiveDashboard() {
     ? null
     : selectedCabang.replace('Cabang ', '').toLowerCase();
   const reportTripsByKey = new Map<string, OwnerReportTrip>();
+  const historyScheduleIds = new Set<string>();
   tripHistory.forEach((trip) => {
     const reportKey = `history:${trip.id}`;
     reportTripsByKey.set(reportKey, { ...trip, reportKey });
+    if (trip.schedule_id != null) historyScheduleIds.add(String(trip.schedule_id));
+    if (trip.legacy_schedule_id != null) historyScheduleIds.add(String(trip.legacy_schedule_id));
   });
   schedules
     .filter((schedule) =>
@@ -276,6 +282,16 @@ export default function OwnerExecutiveDashboard() {
     .forEach((schedule) => {
       const reportKey = `schedule:${schedule.id}`;
       reportTripsByKey.set(reportKey, { ...schedule, reportKey });
+    });
+
+  schedules
+    .filter((schedule) => schedule.is_archived || schedule.status === 'Selesai')
+    .forEach((schedule) => {
+      if (historyScheduleIds.has(String(schedule.id))) return;
+      const reportKey = `schedule:${schedule.id}`;
+      if (!reportTripsByKey.has(reportKey)) {
+        reportTripsByKey.set(reportKey, { ...schedule, reportKey });
+      }
     });
 
   bookings.forEach((booking) => {
@@ -526,12 +542,6 @@ export default function OwnerExecutiveDashboard() {
                 {item.label}
               </button>
             ))}
-            <Link
-              href="/owner/arsip-perjalanan"
-              className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs font-bold text-slate-600 transition hover:bg-slate-50"
-            >
-              <Archive className="h-4 w-4" /> Arsip Perjalanan
-            </Link>
           </nav>
         </div>
 
@@ -634,6 +644,12 @@ export default function OwnerExecutiveDashboard() {
               </button>
             </div>
           </div>
+
+          {tripDataLoadError && (
+            <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+              Sebagian data perjalanan gagal dimuat: {tripDataLoadError}
+            </p>
+          )}
 
           {/* =========================================================
               VIEW UTAMA: EXECUTIVE OVERVIEW (Sesuai Frame 09)
