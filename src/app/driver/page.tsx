@@ -173,7 +173,7 @@ export default function DriverPortalPage() {
     }
 
     setCashConfirmedCheck(false);
-    alert(`Pembayaran tunai dari ${selectedCashPassenger.customer_name} berhasil dicatat!`);
+    setViewMode('manifes');
     if (selectedSchedule) await fetchPassengers(selectedSchedule.id);
   }
 
