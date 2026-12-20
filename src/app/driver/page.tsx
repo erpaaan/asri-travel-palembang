@@ -594,6 +594,7 @@ export default function DriverPortalPage() {
                       <input
                         type="text"
                         value={cashNote}
+                        maxLength={36}
                         onChange={(e) => setCashNote(e.target.value)}
                         className="w-full border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs text-slate-600"
                       />

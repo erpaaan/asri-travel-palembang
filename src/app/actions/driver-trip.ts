@@ -54,7 +54,7 @@ export async function recordDriverCashPayment(
   const cleanBookingId = bookingId.trim();
   const cleanNote = paymentNote.trim();
   if (!cleanBookingId) return { error: 'ID pesanan tidak valid.' };
-  if (cleanNote.length > 200) return { error: 'Catatan pembayaran maksimal 200 karakter.' };
+  if (cleanNote.length > 36) return { error: 'Catatan pembayaran maksimal 36 karakter.' };
 
   const { data: booking, error: bookingError } = await driver.client
     .from('bookings')
@@ -81,7 +81,7 @@ export async function recordDriverCashPayment(
 
   const updates = {
     is_cash_paid: true,
-    payment_method: `Tunai ke Driver${cleanNote ? ` (${cleanNote})` : ''}`,
+    payment_method: cleanNote ? `Tunai Driver: ${cleanNote}` : 'Tunai Driver',
     ...(booking.status === 'Menunggu Pembayaran' ? { status: 'Terkonfirmasi' } : {}),
   };
   let updateQuery = driver.client
