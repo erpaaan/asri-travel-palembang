@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { clearDriverSession } from '@/app/actions/auth';
-import { transitionDriverTrip } from '@/app/actions/driver-trip';
+import { recordDriverCashPayment, transitionDriverTrip } from '@/app/actions/driver-trip';
 import {
   ArrowLeft, ArrowRight, ArrowUpRight,
   LogOut, MessageCircle, ShieldCheck
@@ -153,19 +153,25 @@ export default function DriverPortalPage() {
     }
 
     setSavingCash(true);
-    await supabase
-      .from('bookings')
-      .update({
-        is_cash_paid: true,
-        payment_method: `Tunai ke Driver (${cashNote})`,
-        status:
-          selectedCashPassenger.status === 'Menunggu Pembayaran'
-            ? 'Terkonfirmasi'
-            : selectedCashPassenger.status,
-      })
-      .eq('id', selectedCashPassenger.id);
+    let result: { error: string | null };
+    try {
+      result = await recordDriverCashPayment(selectedCashPassenger.id, cashNote);
+    } catch (actionError) {
+      alert(
+        `Gagal mencatat pembayaran: ${
+          actionError instanceof Error ? actionError.message : 'Terjadi kesalahan jaringan.'
+        }`,
+      );
+      return;
+    } finally {
+      setSavingCash(false);
+    }
 
-    setSavingCash(false);
+    if (result.error) {
+      alert(`Gagal mencatat pembayaran: ${result.error}`);
+      return;
+    }
+
     setCashConfirmedCheck(false);
     alert(`Pembayaran tunai dari ${selectedCashPassenger.customer_name} berhasil dicatat!`);
     if (selectedSchedule) await fetchPassengers(selectedSchedule.id);
@@ -394,7 +400,7 @@ export default function DriverPortalPage() {
 
                             {isLunas ? (
                               <span className="bg-emerald-50 text-emerald-700 text-[11px] font-bold px-2.5 py-1 rounded-lg">
-                                Lunas
+                                {p.is_cash_paid ? 'Lunas • Tunai ke Driver' : 'Lunas'}
                               </span>
                             ) : (
                               <button
