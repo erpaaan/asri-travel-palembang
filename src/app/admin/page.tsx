@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
 import { clearAdminSession } from '@/app/actions/auth';
-import { assignDriverToSchedule } from '@/app/actions/operations';
+import { assignDriverToSchedule, blockBookingCustomer } from '@/app/actions/operations';
 import SeatPicker from '@/components/SeatPicker';
 import {
   AlertCircle, ArrowRight, ArrowUpRight, Archive, BarChart3, Bus,
@@ -36,6 +36,7 @@ export default function AdminOperationalDashboard() {
   const [blacklists, setBlacklists] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [editingDriverScheduleId, setEditingDriverScheduleId] = useState<string | null>(null);
+  const [blockingBookingCode, setBlockingBookingCode] = useState<string | null>(null);
 
   // Filter & Pencarian Tabel Antrean
   const [filterChip, setFilterChip] = useState<'Semua' | 'Menunggu verifikasi' | 'Terkonfirmasi'>('Semua');
@@ -134,6 +135,29 @@ export default function AdminOperationalDashboard() {
   async function handleUpdateBookingStatus(id: string, statusBaru: string) {
     await supabase.from('bookings').update({ status: statusBaru }).eq('id', id);
     fetchAllData();
+  }
+
+  async function handleBlockBookingCustomer(booking: {
+    booking_code: string;
+    customer_name: string;
+    customer_phone: string;
+  }) {
+    if (blockingBookingCode) return;
+    if (!window.confirm(`Blokir ${booking.customer_name} (${booking.customer_phone}) agar tidak dapat membuat pesanan baru?`)) {
+      return;
+    }
+
+    setBlockingBookingCode(booking.booking_code);
+    const result = await blockBookingCustomer(booking.booking_code);
+    setBlockingBookingCode(null);
+
+    if (result.error) {
+      alert(`Gagal memblokir pelanggan: ${result.error}`);
+      return;
+    }
+
+    alert(`${booking.customer_name} berhasil dimasukkan ke daftar hitam.`);
+    await fetchAllData();
   }
 
   // Aksi Tugaskan Driver ke Jadwal
@@ -758,6 +782,23 @@ export default function AdminOperationalDashboard() {
                                   className="w-full border border-slate-200 hover:bg-slate-50 text-[#182032] text-[11px] font-bold px-3 py-1.5 rounded-lg"
                                 >
                                   Tugaskan Driver
+                                </button>
+                              )}
+
+                              {blacklists.some(
+                                (blacklist) =>
+                                  blacklist.phone === b.customer_phone && blacklist.is_active,
+                              ) ? (
+                                <span className="block w-full text-center border border-red-100 bg-red-50 text-[#CE322B] text-[11px] font-bold px-3 py-1.5 rounded-lg">
+                                  Pelanggan Diblokir
+                                </span>
+                              ) : (
+                                <button
+                                  onClick={() => handleBlockBookingCustomer(b)}
+                                  disabled={blockingBookingCode !== null}
+                                  className="w-full border border-red-200 hover:bg-red-50 text-[#CE322B] text-[11px] font-bold px-3 py-1.5 rounded-lg disabled:opacity-50"
+                                >
+                                  {blockingBookingCode === b.booking_code ? 'Memblokir...' : 'Blokir Pelanggan'}
                                 </button>
                               )}
 

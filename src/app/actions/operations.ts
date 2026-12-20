@@ -511,3 +511,39 @@ export async function addBlacklist(formData: FormData): Promise<void> {
   }
   revalidatePath('/owner');
 }
+
+export async function blockBookingCustomer(
+  bookingCode: string,
+): Promise<{ error: string | null }> {
+  if (!isSupabaseConfigured) return { error: 'Supabase belum dikonfigurasi.' };
+
+  const cleanBookingCode = bookingCode.trim();
+  if (!cleanBookingCode) return { error: 'Kode booking tidak valid.' };
+
+  const admin = await getAdminSupabaseClient();
+  if (!admin.client) return { error: admin.error };
+
+  const { data: booking, error: bookingError } = await admin.client
+    .from('bookings')
+    .select('customer_phone')
+    .eq('booking_code', cleanBookingCode)
+    .maybeSingle();
+
+  if (bookingError) return { error: bookingError.message };
+  if (!booking?.customer_phone) return { error: 'Nomor telepon booking tidak ditemukan.' };
+
+  const { error } = await admin.client.from('blacklists').upsert(
+    {
+      phone: booking.customer_phone,
+      reason: `Diblokir dari antrean pesanan ${cleanBookingCode}`,
+      is_active: true,
+    },
+    { onConflict: 'phone' },
+  );
+
+  if (error) return { error: error.message };
+
+  revalidatePath('/admin');
+  revalidatePath('/owner');
+  return { error: null };
+}
